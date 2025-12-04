@@ -1,0 +1,11 @@
+[Unit]
+Description=Secure Streamlit App (Docker)
+After=docker.service
+
+[Service]
+Restart=always
+ExecStart=/usr/bin/docker run --rm --name secure-streamlit-app -p 8501:8501 -v /opt/secure-streamlit/data:/app/data ${DOCKER_IMAGE}
+ExecStop=/usr/bin/docker stop secure-streamlit-app
+
+[Install]
+WantedBy=multi-user.target
