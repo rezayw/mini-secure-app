@@ -1,12 +1,4 @@
-# Secure Streamlit App
-
-This repository contains a minimal secure Streamlit web app with:
-
-- User registration and login (passwords hashed with Argon2)
-- Session handling using `st.session_state`
-- Data submission (validated)
-
-# Secure Streamlit App
+# Mini Secure App
 
 Repositori ini berisi aplikasi web Streamlit minimal yang dirancang dengan aspek keamanan sebagai fokus utama. Fitur utamanya:
 
@@ -46,13 +38,13 @@ Catatan Keamanan
 
 Keterbatasan
 
-- Ini adalah demo minimal. Untuk produksi Anda sebaiknya:
+- Ini hanya demo minimal. Untuk produksi Anda sebaiknya:
   - Menjalankan aplikasi di belakang HTTPS (mis. reverse proxy seperti nginx atau caddy)
   - Menggunakan session store yang lebih aman (server-side) dan secure cookies
   - Memperluas pemeriksaan tipe/isi file dan melakukan MIME type sniffing
   - Menambahkan rate limiting, logging, dan monitoring
 
-Catatan setup macOS (masalah build yang sering muncul)
+Jika terjadi error:
 
 - Jika `pip install -r requirements.txt` gagal saat membangun wheel (error menyebut `pyarrow` atau `cmake`), biasanya penyebabnya:
   - Sistem belum memiliki build tools (`cmake`, Xcode command-line tools).
