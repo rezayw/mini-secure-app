@@ -1,123 +1,523 @@
-# Mini Secure App
+# Mini Secure Web Application
 
-Repositori ini berisi aplikasi web Streamlit minimal yang dirancang dengan aspek keamanan sebagai fokus utama. Fitur utamanya:
+Aplikasi web sederhana yang dikembangkan dengan Streamlit dan dilengkapi dengan berbagai fitur keamanan untuk melindungi dari serangan umum.
 
-- Registrasi dan login pengguna (password di-hash menggunakan Argon2)
-- Session handling menggunakan `st.session_state`
-- Pengiriman data dari pengguna (divalidasi)
-- Upload file dan sanitasi (images, PDF, ZIP)
-- Download file dengan kontrol akses per pengguna
+## 📋 Daftar Isi
 
-Persiapan
+- [Fitur Aplikasi](#fitur-aplikasi)
+- [Fitur Keamanan](#fitur-keamanan)
+- [Persyaratan Sistem](#persyaratan-sistem)
+- [Instalasi](#instalasi)
+- [Konfigurasi](#konfigurasi)
+- [Menjalankan Aplikasi](#menjalankan-aplikasi)
+- [Penggunaan](#penggunaan)
+- [Struktur Project](#struktur-project)
+- [Teknologi yang Digunakan](#teknologi-yang-digunakan)
+- [Troubleshooting](#troubleshooting)
 
-1. Buat virtual environment Python (disarankan):
+## 🚀 Fitur Aplikasi
+
+### 1. **Manajemen Pengguna**
+- Registrasi pengguna dengan validasi input yang ketat
+- Login dan logout dengan session management
+- Password strength indicator real-time saat registrasi
+- Profile pengguna dengan nama lengkap
+
+### 2. **Upload File**
+- Mendukung berbagai format file: PDF, PNG, JPG, JPEG, WEBP, ZIP
+- Batas ukuran file maksimal 10MB
+- Preview otomatis untuk gambar
+- Validasi dan sanitasi file sebelum disimpan
+- Penyimpanan file terpisah per pengguna
+
+### 3. **Submit Data**
+- Form untuk mengirim komentar atau teks
+- Batas karakter maksimal 500 karakter
+- Sanitasi HTML otomatis untuk mencegah XSS
+
+### 4. **Manajemen File**
+- Daftar file yang telah diupload
+- Download file dengan access control
+- Informasi upload timestamp
+
+## 🔒 Fitur Keamanan
+
+Aplikasi ini mengimplementasikan berbagai best practice keamanan untuk melindungi dari serangan umum:
+
+### 1. **Password Hashing dengan Argon2**
+- Menggunakan algoritma Argon2id untuk hashing password
+- Argon2 adalah pemenang Password Hashing Competition (2015)
+- Resisten terhadap GPU cracking attacks dan side-channel attacks
+- Tidak ada password disimpan dalam bentuk plaintext
+
+**Implementasi:**
+```python
+# auth.py
+from argon2 import PasswordHasher
+ph = PasswordHasher()
+password_hash = ph.hash(password)  # Saat registrasi
+verified = ph.verify(hash, password)  # Saat login
+```
+
+### 2. **CSRF (Cross-Site Request Forgery) Protection**
+- Token CSRF unik dibuat untuk setiap session
+- Validasi token pada semua form submission (login, register, upload, submit data)
+- Menggunakan constant-time comparison untuk mencegah timing attacks
+
+**Implementasi:**
+```python
+# auth.py
+import secrets
+def validate_csrf_token(submitted_token, session_token):
+    return secrets.compare_digest(submitted_token or '', session_token or '')
+```
+
+**Form dengan CSRF Protection:**
+- Login form ✅
+- Register form ✅
+- Data submission form ✅
+- File upload form ✅
+
+### 3. **Rate Limiting untuk Login**
+- Maksimal 5 percobaan login gagal
+- Akun terkunci selama 15 menit setelah 5 kegagalan
+- Tracking login attempts di database dengan timestamp
+- Feedback waktu tersisa lockout kepada pengguna
+- Reset counter otomatis setelah login berhasil
+
+**Implementasi:**
+```python
+# auth.py
+MAX_LOGIN_ATTEMPTS = 5
+LOCKOUT_DURATION_MINUTES = 15
+
+def is_account_locked(username):
+    # Check failed attempts in last 15 minutes
+    threshold = datetime.now() - timedelta(minutes=LOCKOUT_DURATION_MINUTES)
+    result = execute(
+        "SELECT COUNT(*) as cnt FROM login_attempts WHERE username = ? 
+         AND success = 0 AND attempted_at >= ?",
+        (username, threshold)
+    )
+    return result['cnt'] >= MAX_LOGIN_ATTEMPTS
+```
+
+### 4. **Input Validation**
+- **Username:** 3-30 karakter, hanya alfanumerik, dash, underscore
+- **Full Name:** 3-100 karakter, huruf, spasi, titik, dash
+- **Password Requirements:**
+  - Minimal 8 karakter
+  - Minimal 1 huruf besar (A-Z)
+  - Minimal 1 huruf kecil (a-z)
+  - Minimal 1 angka (0-9)
+  - Minimal 1 karakter spesial (@#$%^&*!-)
+- **Data Submission:** Minimal 3 karakter, maksimal 500 karakter
+
+### 5. **XSS (Cross-Site Scripting) Prevention**
+- Sanitasi HTML menggunakan library `bleach`
+- Whitelist tag HTML yang aman: `<b>`, `<i>`, `<u>`, `<em>`, `<strong>`, `<p>`, `<br>`
+- Semua tag dan atribut berbahaya dihapus otomatis
+- Diterapkan pada:
+  - Username display
+  - Filename display
+  - User-submitted content
+
+**Implementasi:**
+```python
+# auth.py
+import bleach
+def sanitize_html(text):
+    if not text:
+        return ''
+    allowed_tags = ['b', 'i', 'u', 'em', 'strong', 'p', 'br']
+    return bleach.clean(text, tags=allowed_tags, strip=True)
+```
+
+### 6. **File Upload Sanitization**
+- **Extension Whitelist:** Hanya PDF, PNG, JPG, JPEG, WEBP, ZIP
+- **File Size Limit:** Maksimal 10MB untuk mencegah DoS
+- **Content Validation:**
+  - **Images:** Validasi dengan PIL (Pillow), metadata EXIF dihapus
+  - **PDF:** Validasi dengan PyPDF2
+  - **ZIP:** Cek path traversal (../ dan absolute paths)
+- **Empty File Detection:** Reject file kosong
+- **Secure Filename:** Sanitasi filename untuk mencegah directory traversal
+
+**Implementasi:**
+```python
+# file_utils.py
+MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
+
+def sanitize_and_save(file_bytes, orig_name, dest_dir):
+    # 1. Check file size
+    if len(file_bytes) > MAX_FILE_SIZE:
+        raise FileSanitizationError('File terlalu besar. Maksimal 10MB')
+    
+    # 2. Check empty file
+    if len(file_bytes) == 0:
+        raise FileSanitizationError('File kosong tidak diperbolehkan')
+    
+    # 3. Validate extension
+    # 4. Validate content based on type
+    # 5. Remove metadata (for images)
+    # 6. Save with secure random filename
+```
+
+### 7. **Access Control**
+- Setiap user hanya bisa mengakses file miliknya sendiri
+- Direktori upload terpisah per username
+- Validasi user_id sebelum akses file
+- Session timeout otomatis untuk keamanan
+
+### 8. **Secure Session Management**
+- Session token random menggunakan `secrets.token_hex()`
+- CSRF token baru di-generate setiap session
+- Session expiry setelah 30 menit inaktivitas
+- Auto-logout pada session expiry
+
+### 9. **Secure Database Practices**
+- Parameterized queries untuk mencegah SQL Injection
+- Password hash tidak pernah direturn dalam query result
+- Foreign key constraints untuk integritas data
+- Index pada kolom yang sering diquery (login_attempts)
+
+### 10. **Logging dan Monitoring**
+- Logging semua aktivitas penting:
+  - Login attempts (sukses dan gagal)
+  - Registrasi user baru
+  - File upload
+  - Data submission
+  - Security violations (CSRF, validation errors)
+- Log level: INFO untuk aktivitas normal, WARNING untuk suspicious activity, ERROR untuk failures
+
+### 11. **Environment Variables**
+- Secret keys disimpan di `.env` file (tidak di-commit ke Git)
+- Tidak ada hardcoded credentials dalam source code
+- Menggunakan `python-dotenv` untuk load environment variables
+
+### 12. **Error Handling yang Aman**
+- Error messages tidak mengekspos informasi sensitif sistem
+- Generic error messages untuk user
+- Detail error hanya di log (tidak ditampilkan ke user)
+- Custom exception classes untuk handling yang lebih baik
+
+## 📦 Persyaratan Sistem
+
+- **Python:** 3.8 atau lebih tinggi (direkomendasikan Python 3.12)
+- **OS:** Windows, Linux, atau macOS
+- **Browser:** Chrome, Firefox, Edge, Safari (versi terbaru)
+- **Disk Space:** Minimal 100MB untuk aplikasi dan dependencies
+
+## 🛠 Instalasi
+
+### 1. Clone Repository
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+git clone https://github.com/username/mini-secure-app.git
+cd mini-secure-app
+```
+
+### 2. Buat Virtual Environment (Opsional tapi Direkomendasikan)
+
+**Windows:**
+```powershell
+python -m venv venv
+.\venv\Scripts\Activate.ps1
+```
+
+**Linux/macOS:**
+```bash
+python3 -m venv venv
+source venv/bin/activate
+```
+
+### 3. Install Dependencies
+
+```bash
 pip install -r requirements.txt
 ```
 
-2. (Opsional) set `APP_SECRET` di environment untuk produksi.
+Dependencies yang akan diinstall:
+- `streamlit>=1.22.0` - Web framework
+- `argon2-cffi>=21.3.0` - Password hashing
+- `Pillow>=10.0.0` - Image validation
+- `PyPDF2>=3.0.0` - PDF validation
+- `python-dotenv>=1.0.0` - Environment variables
+- `bleach>=6.0.0` - HTML sanitization
 
-3. Jalankan aplikasi:
+## ⚙ Konfigurasi
+
+### 1. Buat File Environment Variables
+
+Copy file `.env.example` ke `.env`:
+
+```bash
+cp .env.example .env
+```
+
+### 2. Edit File `.env`
+
+Buka `.env` dan ubah nilai-nilai berikut:
+
+```env
+# Application Secret (untuk session management dan CSRF tokens)
+APP_SECRET=your_random_secret_key_here_change_this_to_random_string
+
+# Streamlit Secret (optional, untuk additional security)
+STREAMLIT_SECRET=your_streamlit_secret_here_change_this_too
+```
+
+**Cara generate random secret:**
+
+**Windows PowerShell:**
+```powershell
+-join ((65..90) + (97..122) + (48..57) | Get-Random -Count 32 | ForEach-Object {[char]$_})
+```
+
+**Linux/macOS:**
+```bash
+openssl rand -hex 32
+```
+
+**Python:**
+```python
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+## ▶ Menjalankan Aplikasi
+
+### Development Mode
 
 ```bash
 streamlit run app.py
 ```
 
-Catatan Keamanan
+Aplikasi akan berjalan di: **http://localhost:8501**
 
-- Password di-hash menggunakan `argon2-cffi`.
-- File disimpan di bawah `data/uploads/{username}` dan hanya ditampilkan/diunduh oleh pemiliknya.
-- Gambar yang diunggah divalidasi memakai Pillow dan ditulis ulang untuk menghapus metadata yang sensitif.
-- PDF divalidasi dengan mencoba dibaca menggunakan `PyPDF2`.
-- ZIP diperiksa untuk path traversal dan diekstrak dengan aman.
-- Tidak ada secret yang di-hardcode; aplikasi membaca `APP_SECRET` dari environment.
-- Proteksi mirip CSRF diimplementasikan melalui token per-sesi dan validasi sesi untuk aksi yang mengubah state.
-
-Keterbatasan
-
-- Ini hanya demo minimal. Untuk produksi Anda sebaiknya:
-  - Menjalankan aplikasi di belakang HTTPS (mis. reverse proxy seperti nginx atau caddy)
-  - Menggunakan session store yang lebih aman (server-side) dan secure cookies
-  - Memperluas pemeriksaan tipe/isi file dan melakukan MIME type sniffing
-  - Menambahkan rate limiting, logging, dan monitoring
-
-Jika terjadi error:
-
-- Jika `pip install -r requirements.txt` gagal saat membangun wheel (error menyebut `pyarrow` atau `cmake`), biasanya penyebabnya:
-  - Sistem belum memiliki build tools (`cmake`, Xcode command-line tools).
-  - Anda memakai versi Python yang sangat baru (mis. Python 3.14) sehingga beberapa binary wheel belum tersedia.
-
-- Solusi yang direkomendasikan:
-  - Pasang Apple command-line tools dan Homebrew, lalu `cmake`:
+### Production Mode (dengan custom port)
 
 ```bash
-xcode-select --install
-# Jika belum punya Homebrew, ikuti instruksi di https://brew.sh
-brew install cmake
+streamlit run app.py --server.port 8080 --server.address 0.0.0.0
 ```
 
-  - Atau gunakan Python 3.11 yang lebih kompatibel dengan banyak binary wheels. Contoh memakai `pyenv`:
+### Options Tambahan
 
 ```bash
-# install pyenv mengikuti petunjuk di https://github.com/pyenv/pyenv
-pyenv install 3.11.10
-pyenv local 3.11.10
-python -m venv .venv
-source .venv/bin/activate
+# Disable auto-reload
+streamlit run app.py --server.runOnSave false
+
+# Custom theme
+streamlit run app.py --theme.base light
+```
+
+## 📖 Penggunaan
+
+### 1. Registrasi Pengguna Baru
+
+1. Buka aplikasi di browser
+2. Klik **"Register"** di sidebar
+3. Isi form:
+   - **Nama Lengkap**: Nama asli Anda (3-100 karakter)
+   - **Username**: Username unik (3-30 karakter alfanumerik)
+   - **Password**: Password yang kuat (min 8 karakter, kombinasi huruf besar/kecil/angka/simbol)
+   - **Konfirmasi Password**: Ulangi password yang sama
+4. Perhatikan **Password Strength Indicator** untuk memastikan password cukup kuat
+5. Klik **"Register"**
+6. Jika berhasil, Anda akan diarahkan ke halaman login
+
+### 2. Login
+
+1. Klik **"Login"** di sidebar
+2. Masukkan username dan password
+3. Klik **"Login"**
+4. Jika berhasil, Anda akan masuk ke dashboard
+
+**Note:** Setelah 5 kali percobaan login gagal, akun akan terkunci selama 15 menit.
+
+### 3. Upload File
+
+1. Setelah login, klik **"Upload"** di sidebar
+2. Klik area upload atau drag & drop file
+3. File yang didukung: PDF, PNG, JPG, JPEG, WEBP, ZIP (max 10MB)
+4. Untuk gambar, preview akan ditampilkan otomatis
+5. File akan tersimpan di akun Anda
+
+### 4. Submit Data/Komentar
+
+1. Klik **"Submit Data"** di sidebar
+2. Ketik komentar Anda (3-500 karakter)
+3. Klik **"Kirim"**
+4. Data akan disimpan dengan HTML sanitization otomatis
+
+### 5. Lihat File Saya
+
+1. Klik **"My Files"** di sidebar
+2. Daftar semua file yang pernah Anda upload akan ditampilkan
+3. Klik tombol **"Download"** untuk download file
+
+### 6. Logout
+
+1. Klik **"Logout"** di sidebar
+2. Session akan dihapus dan Anda akan kembali ke halaman home
+
+## 📁 Struktur Project
+
+```
+mini-secure-app/
+├── app.py                  # Main application file
+├── auth.py                 # Authentication & security utilities
+├── db.py                   # Database initialization & queries
+├── file_utils.py           # File upload sanitization
+├── requirements.txt        # Python dependencies
+├── .env.example           # Environment variables template
+├── .env                   # Environment variables (gitignored)
+├── .gitignore            # Git ignore rules
+├── README.md             # This file
+├── ANALYSIS.md           # Security analysis document
+├── uploads/              # User uploaded files (gitignored)
+│   └── username/         # Per-user directories
+└── app_database.db       # SQLite database (gitignored)
+```
+
+### Database Schema
+
+```sql
+-- Users table
+CREATE TABLE users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    full_name TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Files table
+CREATE TABLE files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    orig_name TEXT NOT NULL,
+    stored_name TEXT NOT NULL,
+    mime TEXT,
+    size INTEGER,
+    uploaded_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+
+-- Submissions table
+CREATE TABLE submissions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    content TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+
+-- Login attempts table (for rate limiting)
+CREATE TABLE login_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    success INTEGER NOT NULL DEFAULT 0,
+    attempted_at DATETIME NOT NULL,
+    ip_address TEXT
+);
+
+CREATE INDEX idx_login_attempts_username ON login_attempts(username, attempted_at);
+```
+
+## 🧰 Teknologi yang Digunakan
+
+| Teknologi | Versi | Fungsi |
+|-----------|-------|--------|
+| Python | 3.12+ | Programming language |
+| Streamlit | 1.22.0+ | Web framework |
+| SQLite | 3.x | Database |
+| Argon2 | 21.3.0+ | Password hashing |
+| Pillow | 10.0.0+ | Image processing & validation |
+| PyPDF2 | 3.0.0+ | PDF validation |
+| Bleach | 6.0.0+ | HTML sanitization |
+| python-dotenv | 1.0.0+ | Environment variables |
+
+## 🧪 Testing
+
+### Manual Testing Checklist
+
+**Security Features:**
+- [ ] CSRF Protection: Coba submit form dengan token yang salah
+- [ ] Rate Limiting: Coba login gagal 5x, akun harus terkunci 15 menit
+- [ ] File Size Limit: Coba upload file > 10MB, harus ditolak
+- [ ] XSS Prevention: Coba submit `<script>alert('XSS')</script>`, harus di-sanitize
+- [ ] File Validation: Coba upload file dengan extension berbahaya (.exe), harus ditolak
+- [ ] SQL Injection: Coba input `' OR '1'='1` di username, harus aman
+- [ ] Access Control: Coba akses file user lain, harus ditolak
+
+**Functional Features:**
+- [ ] Registrasi dengan password kuat dan lemah
+- [ ] Login dengan credentials benar dan salah
+- [ ] Upload berbagai jenis file (PDF, image, ZIP)
+- [ ] Submit data dengan berbagai panjang teks
+- [ ] Download file yang telah diupload
+- [ ] Logout dan cek session terhapus
+
+## 🐛 Troubleshooting
+
+### Error: "Module not found"
+```bash
+# Pastikan virtual environment aktif dan install ulang dependencies
 pip install -r requirements.txt
 ```
 
-Jika Anda tidak ingin mengubah paket sistem, jalankan `setup.sh` di repo ini — skrip akan membuat venv dan mencoba memasang dependensi (tidak memasang paket sistem):
-
+### Error: "Database is locked"
 ```bash
-./setup.sh
+# Tutup semua koneksi database dan restart aplikasi
+# Atau hapus app_database.db dan restart (data akan hilang)
 ```
 
-Docker (alternatif yang disarankan)
-
-Jika Anda ingin lingkungan terisolasi yang menghindari masalah build lokal, gunakan Docker. Repo ini menyediakan `Dockerfile` berbasis `python:3.11` sehingga banyak binary wheel tersedia.
-
-Build dan jalankan:
-
+### Error: "CSRF token validation failed"
 ```bash
-docker build -t secure-streamlit-app .
-docker run --rm -p 8501:8501 -v "$PWD/data":/app/data secure-streamlit-app
+# Refresh halaman di browser untuk generate token baru
+# Clear browser cache jika masih error
 ```
 
-Buka aplikasi di `http://localhost:8501`.
-
-Deploy ke VPS
-
-- Di VPS (mis. Ubuntu), pasang Docker, lalu tarik dan jalankan image:
-
+### Upload file gagal
 ```bash
-docker pull youruser/secure-streamlit-app:latest
-docker run -d --name secure-streamlit-app -p 8501:8501 -v /opt/secure-streamlit/data:/app/data youruser/secure-streamlit-app:latest
+# Cek ukuran file (max 10MB)
+# Cek extension file (hanya PDF, PNG, JPG, JPEG, WEBP, ZIP)
+# Cek permissions direktori uploads/
 ```
 
-- Atau gunakan skrip `deploy/deploy_vps.sh` yang disertakan: salin ke server dan jalankan dengan nama image:
+## 📝 Changelog
 
-```bash
-./deploy/deploy_vps.sh youruser/secure-streamlit-app:latest
-```
+### Version 1.0.0 (2024-12-07)
+- ✅ Initial release
+- ✅ Argon2 password hashing
+- ✅ CSRF protection on all forms
+- ✅ Login rate limiting (5 attempts, 15min lockout)
+- ✅ XSS prevention with HTML sanitization
+- ✅ File upload validation & sanitization
+- ✅ 10MB file size limit
+- ✅ Access control for file downloads
+- ✅ Secure session management
+- ✅ Comprehensive logging
+- ✅ Environment variables for secrets
 
-Template systemd
+## 👥 Kelompok / Tim
 
-Terdapat template systemd di `deploy/secure-streamlit.service` yang dapat Anda sesuaikan. Ganti `${DOCKER_IMAGE}` dengan nama image Anda, salin ke `/etc/systemd/system/secure-streamlit.service`, lalu jalankan:
+**Mata Kuliah:** Keamanan Informasi / Cybersecurity  
+**Institusi:** Institut Teknologi Bandung (ITB)  
+**Deadline:** 9 Januari 2026
 
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now secure-streamlit.service
-sudo journalctl -u secure-streamlit -f
-```
+**Anggota Tim:**
+- [Nama Anggota 1] - [NIM]
+- [Nama Anggota 2] - [NIM]
+- [Nama Anggota 3] - [NIM]
+- [Nama Anggota 4] - [NIM]
 
-Pengingat keamanan untuk produksi
+## 📄 Lisensi
 
-- Selalu jalankan di belakang TLS (nginx/caddy) dan aktifkan firewall. Jangan ekspos port Streamlit langsung ke internet publik.
-- Simpan secret di secret store yang aman (atau environment/secret manager) dan jangan taruh credentials di repo.
-- Jalankan container dengan user non-root bila memungkinkan dan mount hanya direktori yang dibutuhkan.
+Project ini dibuat untuk keperluan tugas kuliah.
+
+---
+
+**Built with ❤️ for ITB Cybersecurity Course**
 
 

@@ -44,6 +44,19 @@ def init_db():
             FOREIGN KEY(user_id) REFERENCES users(id)
         )
         """)
+        c.execute("""
+        CREATE TABLE IF NOT EXISTS login_attempts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            success INTEGER NOT NULL DEFAULT 0,
+            attempted_at DATETIME NOT NULL,
+            ip_address TEXT
+        )
+        """)
+        c.execute("""
+        CREATE INDEX IF NOT EXISTS idx_login_attempts_username 
+        ON login_attempts(username, attempted_at)
+        """)
         conn.commit()
 
 def execute(query, params=(), fetchone=False, fetchall=False, commit=False):
